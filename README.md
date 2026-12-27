@@ -15,10 +15,11 @@ doesn't.
 - **Any headset:** bass, voices and treble, 16-band EQ, virtual 7.1, volume,
   and a live graph with a clipping warning.
 - **Named presets** for sound and mic, with automatic backups of your settings.
-- **Any mic:** volume, mute, 16-band EQ, noise reduction, level graph and a record-and-play-back test.
+- **Any mic:** volume, mute, 16-band EQ, noise reduction, automatic voice level, level graph and a record-and-play-back test.
 - **Logitech G933, G935, G633, G635 and G733:** light colours, breathe, flash, colour cycle and lights that follow the sound
   (only tried on a real G933).
 - **Headsets that [HeadsetControl](https://github.com/Sapd/HeadsetControl) supports:** battery, lights, sidetone.
+- **Any other mic:** choose it on the Mic tab and *Hear yourself* works with that one too, done by your PC.
 
 The sound runs in PipeWire's own `filter-chain` service, so it keeps working with the app closed.
 The 7.1 mode is a virtual surround effect. It isn't Dolby or DTS.

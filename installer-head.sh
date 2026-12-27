@@ -144,7 +144,7 @@ else
   echo
   echo "Installed! Restart the PC, then open Headset Deck from your app menu or launcher, or run  ~/.local/bin/headset-deck"
 fi
-command -v headsetcontrol >/dev/null || echo "Battery level and Hear yourself need HeadsetControl, which this system doesn't offer as a package."
+command -v headsetcontrol >/dev/null || echo "Battery level, and hearing yourself through the headset's own mic, need HeadsetControl, which this system doesn't offer as a package."
 echo "If sound or graphics act up after the update, restart the PC first."
 finish 0
 exit

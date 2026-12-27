@@ -22,7 +22,7 @@ SETTINGS = Path(os.environ.get("HEADSET_DECK_SETTINGS") or CONFIG / "headset-dec
 AUTOSTART = Path(os.environ.get("HEADSET_DECK_AUTOSTART") or CONFIG / "autostart/headset-deck.desktop")
 PREFIX = os.environ.get("HEADSET_DECK_PREFIX", "headset")
 SERVICE = os.environ.get("HEADSET_DECK_SERVICE", "filter-chain.service")
-STEREO, SURROUND, MIC = PREFIX + "_stereo", PREFIX + "_71", PREFIX + "_mic"
+STEREO, SURROUND, MIC, HEAR = (PREFIX + x for x in ("_stereo", "_71", "_mic", "_hear"))
 # How each surround speaker sounds at each ear: MIT's KEMAR measurements, left
 # then right for every entry of ANGLES. PipeWire can read the original (SOFA)
 # file itself, but that needs parts some distros don't have. The samples are
@@ -66,6 +66,8 @@ MIC_PRESETS = {
     "Radio voice": [-12, -9, -2, 3, 4, 2, -1, -3, -2, 0, 1, 3, 3, 1, 0, 0],
     "Cut rumble": [-12, -12, -12, -8, -3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 }
+# What gives a voice back the loudness each of those takes away, in dB.
+MIC_MAKEUP = {"Flat": 0, "Clear voice": 6, "Radio voice": 3, "Cut rumble": 2}
 # Measured 7.1 tuning: crossover Hz, level above and below it, and filters that
 # take out the 3 kHz spike in the head measurements.
 CROSSOVER, HIGH, LOW = 200.0, 2.7, 1.6
@@ -94,7 +96,7 @@ def run(*cmd):
 # ---- settings
 
 def load_settings():
-    s = {"tone": dict(PRESETS["Warm"]), "eq": [0] * len(BANDS), "eq_on": True, "master": 0, "auto": True, "target": None, "mic": None, "mic_clean": False,
+    s = {"tone": dict(PRESETS["Warm"]), "eq": [0] * len(BANDS), "eq_on": True, "master": 0, "auto": True, "target": None, "mic": None, "mic_clean": False, "mic_even": False,
          "mic_eq": [0] * len(BANDS), "mic_eq_on": False, "mic_master": 0, "lights": None, "sidetone": None, "tray": False,
          "saved": {"sound": {}, "mic": {}}}
     saved = _read_json(SETTINGS)
@@ -309,11 +311,49 @@ def _module(name, title, nodes, links, inputs, channels, target):
 
 def voice(s):
     """What to do to the mic, or None to leave it alone."""
-    clean = bool(s["mic_clean"]) and NOISE.exists()
-    if not s["mic"] or not (clean or s["mic_eq_on"]):
+    clean, even = (bool(s[k]) and NOISE.exists() for k in ("mic_clean", "mic_even"))
+    if not s["mic"] or not (clean or even or s["mic_eq_on"]):
         return None
-    return {"mic": s["mic"], "clean": clean, "eq": list(s["mic_eq"]) if s["mic_eq_on"] else None,
+    return {"mic": s["mic"], "clean": clean, "even": even, "eq": list(s["mic_eq"]) if s["mic_eq_on"] else None,
             "master": s["mic_master"]}
+
+
+def built_in_mic(mic, target):
+    """True when the mic is part of the headset itself. Only that one can use
+    the headset's own sidetone."""
+    def device(name):
+        return (name or "").partition(".")[2].rpartition(".")[0]
+    return device(mic) == device(target) and device(mic).startswith("usb-")
+
+
+def hear(s):
+    """How to play a separate mic back into the headset, or None when the
+    headset does it itself or it's off."""
+    if not s["sidetone"] or not s["mic"] or not s["target"] or built_in_mic(s["mic"], s["target"]):
+        return None
+    return {"mic": s["mic"], "level": round((max(0, min(100, s["sidetone"])) / 100) ** 2, 5)}
+
+
+def _hear_module(h, target):
+    """Straight from the mic to the headset. A small buffer keeps the delay
+    down, as hearing yourself late is off-putting."""
+    nodes = [_node("builtin", "in", "copy")]
+    nodes += [_node("builtin", "level" + side, "linear", {"Mult": h["level"], "Add": 0.0}) for side in "LR"]
+    text = "\n    ".join(nodes), "\n    ".join(_link("in:Out", f"level{side}:In") for side in "LR")
+    return f"""{{ name = libpipewire-module-filter-chain flags = [ nofail ] args = {{
+  node.description = "Hear yourself" media.name = "Hear yourself"
+  audio.rate = 48000
+  filter.graph = {{ nodes = [
+    {text[0]}
+  ] links = [
+    {text[1]}
+  ] inputs = [ "in:In" ] outputs = [ "levelL:Out" "levelR:Out" ] }}
+  capture.props = {{ node.name = "{HEAR}" target.object = {json.dumps(h["mic"])} node.latency = 256/48000
+    node.dont-fallback = true node.linger = true audio.channels = 1 audio.position = [ MONO ] }}
+  playback.props = {{ node.name = "{HEAR}_out" target.object = {json.dumps(target)} node.latency = 256/48000
+    node.dont-fallback = true node.linger = true audio.channels = 2 audio.position = [ FL FR ] }}
+}} }}
+"""
 
 
 def _voice_eq(v):
@@ -323,7 +363,7 @@ def _voice_eq(v):
     return chain, round(10 ** ((clean_master(v["master"]) - boost) / 20), 5)
 
 
-def _mic_eq_module(v, source):
+def _mic_eq_module(v, source, name):
     chain, level = _voice_eq(v)
     names = ["preM"] + [f[0] + "M" for f in chain]
     nodes = [_node("builtin", "preM", "linear", {"Mult": level, "Add": 0.0})]
@@ -339,18 +379,19 @@ def _mic_eq_module(v, source):
   ] }}
   capture.props = {{ node.name = "{MIC}_eq" node.passive = true target.object = {json.dumps(source)}
     node.dont-fallback = true node.linger = true }}
-  playback.props = {{ node.name = "{MIC}" media.class = Audio/Source }}
+  playback.props = {{ node.name = "{name}" media.class = Audio/Source }}
 }} }}
 """
 
 
-def _mic_module(mic, name, title):
-    """A second microphone with the background noise taken out. PipeWire keeps
+def _mic_module(mic, name, title, clean, even):
+    """A second microphone with less background noise, an automatic level, or
+    both. The automatic level also stops it clipping. PipeWire keeps
     the real one open while this is loaded, so it is only added when wanted."""
     return f"""{{ name = libpipewire-module-echo-cancel flags = [ nofail ] args = {{
   library.name = "aec/libspa-aec-webrtc" monitor.mode = true
   audio.rate = 48000 audio.channels = 1 audio.position = [ MONO ]
-  aec.args = {{ webrtc.noise_suppression = true webrtc.high_pass_filter = true webrtc.gain_control = false }}
+  aec.args = {{ webrtc.noise_suppression = {str(clean).lower()} webrtc.high_pass_filter = true webrtc.gain_control = {str(even).lower()} }}
   capture.props = {{ node.name = "{name}_in" node.passive = true target.object = {json.dumps(mic)}
     node.dont-fallback = true node.linger = true }}
   sink.props = {{ node.name = "{name}_echo" node.passive = true }}
@@ -359,13 +400,13 @@ def _mic_module(mic, name, title):
 """
 
 
-def devices(target, v):
+def devices(target, v, h=None):
     """The parts of a config that need a reload when they change."""
-    return [target, v and [v["mic"], v["clean"], v["eq"] is not None]]
+    return [target, v and [v["mic"], v["clean"], v["eq"] is not None] + ([True] if v["even"] else [])] + ([h["mic"]] if h else [])
 
 
-def build_config(tone, eq, master, target, v=None, surround=None):
-    """v: mic processing from voice(), or None."""
+def build_config(tone, eq, master, target, v=None, h=None, surround=None):
+    """v: mic processing from voice(), h: from hear(). Either can be None."""
     tone, eq, master = clean_tone(tone), clean_eq(eq), clean_master(master)
 
     def both_sides(level):
@@ -400,15 +441,22 @@ def build_config(tone, eq, master, target, v=None, surround=None):
         inputs = ["lfe" if c == "LFE" else "in" + c for c in CHANNELS]
         out += _module(SURROUND, "Headset 7.1 Surround", nodes, links, inputs, CHANNELS, target)
     if v:
-        source = v["mic"]
-        if v["clean"]:
-            last = v["eq"] is None
-            out += _mic_module(source, MIC if last else MIC + "_clean",
-                               "Headset Mic (less noise)" if last else "Headset Mic (before EQ)")
-            source = MIC + "_clean"
-        if v["eq"] is not None:
-            out += _mic_eq_module(v, source)
-    return f"{HEADER}: changes made here will be replaced.\n# {json.dumps(devices(target, v))}\ncontext.modules = [\n{out}]\n"
+        source, eq = v["mic"], v["eq"] is not None
+        if v["even"]:  # the level goes last, so it evens out what the equaliser does
+            if eq:
+                out += _mic_eq_module(v, source, MIC + "_shaped")
+                source = MIC + "_shaped"
+            out += _mic_module(source, MIC, "Headset Mic (auto level)", v["clean"], True)
+        else:
+            if v["clean"]:
+                out += _mic_module(source, MIC + "_clean" if eq else MIC,
+                                   "Headset Mic (before EQ)" if eq else "Headset Mic (less noise)", True, False)
+                source = MIC + "_clean"
+            if eq:
+                out += _mic_eq_module(v, source, MIC)
+    if h:
+        out += _hear_module(h, target)
+    return f"{HEADER}: changes made here will be replaced.\n# {json.dumps(devices(target, v, h))}\ncontext.modules = [\n{out}]\n"
 
 
 # ---- talking to the running sound system
@@ -445,15 +493,15 @@ def node_ids():
     ids = {}
     for o in json.loads(run("pw-dump")):
         name = ((o.get("info") or {}).get("props") or {}).get("node.name")
-        if name in (STEREO, SURROUND, MIC, MIC + "_eq"):
+        if name in (STEREO, SURROUND, MIC, MIC + "_eq", HEAR):
             ids[name] = o["id"]
     return ids
 
 
-def set_tone(tone, eq, master, target, v=None):
+def set_tone(tone, eq, master, target, v=None, h=None):
     """Save the tone and apply it without interrupting the sound."""
     tone, eq, master = clean_tone(tone), clean_eq(eq), clean_master(master)
-    write(CONF, build_config(tone, eq, master, target, v))
+    write(CONF, build_config(tone, eq, master, target, v, h))
     params = []
     for s in "LR":
         params += [x for f in filters(tone, eq) for x in (f"{f[0]}{s}:Gain", f[4])]
@@ -464,6 +512,11 @@ def set_tone(tone, eq, master, target, v=None):
             if v and v["eq"] is not None:
                 chain, level = _voice_eq(v)
                 values = ["preM:Mult", level] + [x for f in chain for x in (f[0] + "M:Gain", f[4])]
+                run("pw-cli", "s", str(i), "Props", json.dumps({"params": values}))
+            continue
+        if name == HEAR:
+            if h:
+                values = ["levelL:Mult", h["level"], "levelR:Mult", h["level"]]
                 run("pw-cli", "s", str(i), "Props", json.dumps({"params": values}))
             continue
         level = headroom(tone, eq, master, name == SURROUND)
@@ -492,10 +545,10 @@ def _set_mute(target, on, patience=3.0):
         time.sleep(0.1)
 
 
-def start(tone, eq, master, target, v=None):
+def start(tone, eq, master, target, v=None, h=None):
     """(Re)load the filter chain. Needed at first run and when the output changes."""
     default, source = get_default(), get_default_mic()
-    write(CONF, build_config(tone, eq, master, target, v))
+    write(CONF, build_config(tone, eq, master, target, v, h))
     run("systemctl", "--user", "enable", SERVICE)
     # While the chain reloads, sound falls back to the bare headset, which is
     # louder. Mute that moment, but only if something is playing: PipeWire 1.4

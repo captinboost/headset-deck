@@ -247,6 +247,9 @@ class Window(QMainWindow):
             self._quiet(self.sidetone, self.settings["sidetone"], self.sidetone_text)
         self.sidetone.valueChanged.connect(lambda: self.sidetone_later.start())
         self.sidetone_name = self._row(grid, 0, "Hear yourself", self.sidetone, self.sidetone_text)
+        self.sidetone_hint = QLabel("Your PC does this for a separate mic. Use it with headphones: speakers would squeal.",
+                                    wordWrap=True)
+        grid.addWidget(self.sidetone_hint, 2, 0, 1, 3)
         lights = QHBoxLayout()
         self.lights = []
         for text, on in (("On", True), ("Off", False)):
@@ -327,8 +330,13 @@ class Window(QMainWindow):
                                checked=bool(self.settings["mic_clean"]))
         self.clean.clicked.connect(self.set_clean)
         self.clean.setVisible(engine.NOISE.exists())
+        self.even = QCheckBox("Automatic voice level: turns you up if you're quiet (also keeps the mic open)",
+                              checked=bool(self.settings["mic_even"]))
+        self.even.clicked.connect(self.set_even)
+        self.even.setVisible(engine.NOISE.exists())
         v.addWidget(self.mute)
         v.addWidget(self.clean)
+        v.addWidget(self.even)
         row = QHBoxLayout()
         self.mic_test = QPushButton("Test my mic")
         self.mic_test.clicked.connect(self.test_mic)
@@ -547,9 +555,10 @@ class Window(QMainWindow):
         new_mic = not mic
         if new_mic:
             mic = next((m["name"] for m in engine.mics() if m["headset"]), None)
-        v = engine.voice({**self.settings, "mic": mic})
-        if target and (engine.config_devices() != engine.devices(target, v) or not engine.node_ids()):
-            engine.start(*self.sound(), target, v)
+        now = {**self.settings, "mic": mic, "target": target}
+        v, h = engine.voice(now), engine.hear(now)
+        if target and (engine.config_devices() != engine.devices(target, v, h) or not engine.node_ids()):
+            engine.start(*self.sound(), target, v, h)
         if target and fresh:
             engine.set_default(engine.STEREO)
             if mic and new_mic:
@@ -583,6 +592,7 @@ class Window(QMainWindow):
                 self._quiet(self.volume, s["volume"], self.volume_text)
         self.plugged = {d["name"] for d in state["sinks"] + state["mics"]}
         self.show_mics(state)
+        self.show_extras()
         self.show_meter()
         self.show_lights.follow(target + ".monitor" if target in self.plugged else None)
         self.show_mode(state["default"])
@@ -609,7 +619,7 @@ class Window(QMainWindow):
                 if not self.mic_volume.isSliderDown() and not self.mic_later.isActive():
                     self._quiet(self.mic_volume, m["volume"], self.mic_text)
                 self.show_mute(m["mute"])
-        for w in (self.mic_volume, self.mute, self.clean, self.mic_eq_on, self.mic_test):
+        for w in (self.mic_volume, self.mute, self.clean, self.even, self.mic_eq_on, self.mic_test):
             w.setEnabled(bool(mic) and (w is not self.mic_test or not self.mic_busy))
 
     def show_mute(self, on):
@@ -635,17 +645,18 @@ class Window(QMainWindow):
         if mic != self.settings["mic"]:
             self.remember(mic=mic)
             self.use_mic()
+            self.share_sidetone()
 
     def use_mic(self):
         """Point other apps at the chosen mic, reloading the sound if its processing changed."""
         sound, target, mic = self.sound(), self.settings["target"], self.settings["mic"]
-        v = engine.voice(self.settings)
+        v, h = engine.voice(self.settings), engine.hear(self.settings)
 
         def work():
             if not v and mic:
                 engine.set_default_mic(mic)
-            if target and engine.config_devices() != engine.devices(target, v):
-                engine.start(*sound, target, v)
+            if target and engine.config_devices() != engine.devices(target, v, h):
+                engine.start(*sound, target, v, h)
             if v and target:
                 engine.set_default_mic(engine.MIC)
         self.meter.watch(None)
@@ -666,6 +677,10 @@ class Window(QMainWindow):
         self.remember(mic_clean=on)
         self.use_mic()
 
+    def set_even(self, on):
+        self.remember(mic_even=on)
+        self.use_mic()
+
     def toggle_mic_eq(self, on):
         self.remember(mic_eq_on=on)
         self.use_mic()
@@ -678,6 +693,8 @@ class Window(QMainWindow):
         self.tone_later.start()
 
     def pick_mic_preset(self, name):
+        if self.mic_master.value() in engine.MIC_MAKEUP.values():  # leave a level you chose yourself alone
+            self._quiet(self.mic_master, engine.MIC_MAKEUP[name], self.mic_master_text)
         for s, value in zip(self.mic_bands, engine.MIC_PRESETS[name]):
             self._quiet(s, value)
         self.mic_eq_moved()
@@ -740,13 +757,14 @@ class Window(QMainWindow):
             return
         fresh = not self.settings["target"]
         self.remember(target=target)
-        sound, mic = self.sound(), engine.voice(self.settings)
+        sound, mic, h = self.sound(), engine.voice(self.settings), engine.hear(self.settings)
 
         def work():
-            engine.start(*sound, target, mic)
+            engine.start(*sound, target, mic, h)
             if fresh:
                 engine.set_default(engine.STEREO)
         self.jobs.run("sound", work, lambda _: self.refresh())
+        self.share_sidetone()
 
     def apply_volume(self):
         target, value = self.settings["target"], self.volume.value()
@@ -804,8 +822,9 @@ class Window(QMainWindow):
         self.remember()
         self.show_saved()
         sound, target, mic = self.sound(), self.settings["target"], engine.voice(self.settings)
+        h = engine.hear(self.settings)
         if target:
-            self.jobs.run("sound", lambda: engine.set_tone(*sound, target, mic))
+            self.jobs.run("sound", lambda: engine.set_tone(*sound, target, mic, h))
 
     # ---- saved presets
 
@@ -895,7 +914,7 @@ class Window(QMainWindow):
                 self._quiet(slider, round(value), slider.value_label)
         self._quiet(self.master, round(s["master"]), self.master_text)
         self._quiet(self.mic_master, round(s["mic_master"]), self.mic_master_text)
-        for box, value in ((self.eq_on, s["eq_on"]), (self.mic_eq_on, s["mic_eq_on"]), (self.clean, s["mic_clean"]),
+        for box, value in ((self.eq_on, s["eq_on"]), (self.mic_eq_on, s["mic_eq_on"]), (self.clean, s["mic_clean"]), (self.even, s["mic_even"]),
                            (self.auto, s["auto"]), (self.tray_box, s["tray"])):
             box.blockSignals(True)
             box.setChecked(bool(value))
@@ -1012,12 +1031,23 @@ class Window(QMainWindow):
         self.battery.setText(text)
         if self.tray:
             self.tray.setToolTip(NAME + (f"\n{text}" if text else ""))
-        can = d["can"] if d else set()
+        self.show_extras()
+
+    def separate_mic(self):
+        """A mic that isn't part of the headset, so the PC has to play it back."""
+        s = self.settings
+        return bool(s["mic"] and s["target"] and not engine.built_in_mic(s["mic"], s["target"]))
+
+    def show_extras(self):
+        can = self.device["can"] if self.device else set()
+        separate = self.separate_mic()
+        hear, lamps = separate or "CAP_SIDETONE" in can, "CAP_LIGHTS" in can and not self.colors
         for w in (self.sidetone, self.sidetone_text, self.sidetone_name):
-            w.setVisible("CAP_SIDETONE" in can)
+            w.setVisible(hear)
+        self.sidetone_hint.setVisible(separate)
         for w in (*self.lights, self.lights_name):
-            w.setVisible("CAP_LIGHTS" in can and not colors)
-        self.extras.setVisible("CAP_SIDETONE" in can or ("CAP_LIGHTS" in can and not colors))
+            w.setVisible(lamps)
+        self.extras.setVisible(hear or lamps)
 
     @staticmethod
     def why_no_lights(d):
@@ -1078,7 +1108,35 @@ class Window(QMainWindow):
     def apply_sidetone(self):
         value = self.sidetone.value()
         self.remember(sidetone=value)
-        self.jobs.run("device", lambda: device.set_sidetone(value))
+        if self.separate_mic():
+            self.use_hear()
+        else:
+            self.jobs.run("device", lambda: device.set_sidetone(value))
+
+    def use_hear(self):
+        """Set the PC's own version of sidetone, reloading the sound only to add or remove it."""
+        sound, target, v = self.sound(), self.settings["target"], engine.voice(self.settings)
+        h = engine.hear(self.settings)
+
+        def work():
+            same = engine.config_devices() == engine.devices(target, v, h)
+            (engine.set_tone if same else engine.start)(*sound, target, v, h)
+        self.jobs.run("sound", work)
+
+    def share_sidetone(self):
+        """After a change of mic: the headset's own mic is only heard when it's the one in use."""
+        value, separate = self.settings["sidetone"], self.separate_mic()
+        self.show_extras()
+        if value is None or not self.device or "CAP_SIDETONE" not in self.device["can"]:
+            return
+
+        def work():
+            try:
+                device.set_sidetone(0 if separate else value)
+            except RuntimeError:
+                if not separate:
+                    raise
+        self.jobs.run("device", work)
 
     # ---- window
 

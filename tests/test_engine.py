@@ -122,6 +122,41 @@ class Engine(unittest.TestCase):
         self.assertIn('target.object = "my mic"', text)
         self.assertEqual(text.count("{"), text.count("}"))
 
+    def test_voice_level(self):
+        engine.NOISE = Path(__file__)
+        s = {**engine.load_settings(), "mic": "my mic", "mic_even": True}
+        text = engine.build_config({}, [], 0, "a", engine.voice(s))
+        self.assertIn("webrtc.noise_suppression = false webrtc.high_pass_filter = true webrtc.gain_control = true", text)
+        s.update(mic_clean=True, mic_eq_on=True)
+        text = engine.build_config({}, [], 0, "a", engine.voice(s))
+        self.assertIn(f'node.passive = true target.object = "{engine.MIC}_shaped"', text)
+        self.assertEqual(text.count(f'node.name = "{engine.MIC}"'), 1)
+        self.assertEqual(text.count("{"), text.count("}"))
+        engine.write(engine.CONF, text)
+        self.assertEqual(engine.config_devices(), engine.devices("a", engine.voice(s)))
+        s["mic_even"] = False  # as earlier versions wrote it, so updating doesn't interrupt the sound
+        self.assertEqual(engine.devices("a", engine.voice(s)), ["a", ["my mic", True, True]])
+        self.assertEqual(engine.MIC_MAKEUP.keys(), engine.MIC_PRESETS.keys())
+
+    def test_hear_yourself(self):
+        out = "alsa_output.usb-Logitech_G933-00.analog-stereo"
+        s = {**engine.load_settings(), "target": out, "mic": "alsa_input.usb-Logitech_G933-00.mono-fallback", "sidetone": 50}
+        self.assertIsNone(engine.hear(s))  # the headset does its own
+        for mic in ("alsa_input.pci-0000_00_1f.3.analog-stereo", "alsa_input.usb-Blue_Yeti-00.analog-stereo", "bluez_input.x"):
+            h = engine.hear({**s, "mic": mic})
+            self.assertEqual(h, {"mic": mic, "level": 0.25})
+        for off in (0, None):
+            self.assertIsNone(engine.hear({**s, "mic": mic, "sidetone": off}))
+        pci = "pci-0000_00_1f.3.analog-stereo"  # a jack on the PC has no sidetone of its own
+        self.assertTrue(engine.hear({**s, "mic": "alsa_input." + pci, "target": "alsa_output." + pci}))
+        text = engine.build_config({}, [], 0, out, None, h)
+        self.assertEqual(text.count("{"), text.count("}"))
+        self.assertIn(f'node.name = "{engine.HEAR}" target.object = "{mic}"', text)
+        engine.write(engine.CONF, text)
+        self.assertEqual(engine.config_devices(), engine.devices(out, None, h))
+        self.assertNotEqual(engine.config_devices(), engine.devices(out, None))
+        self.assertNotIn(engine.HEAR, engine.build_config({}, [], 0, out))
+
     def test_headroom(self):
         flat = [0] * 16
         self.assertAlmostEqual(engine.headroom(engine.PRESETS["Flat"], flat), 0.3548, places=3)
