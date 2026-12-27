@@ -54,6 +54,10 @@ These desktops often ignore the "Start in the tray when I log in" tick box, and 
 To start the app with the desktop, add `~/.local/bin/headset-deck --hidden` to its config. If there's no tray, the
 window opens after about 30 seconds instead.
 
+## To do
+- [ ] A "Report a problem" button in the app that opens a GitHub issue with the useful details filled in, for you to
+      check before sending
+
 ## Tests
     python3 -m unittest discover tests
 
