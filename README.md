@@ -20,11 +20,17 @@ The 7.1 mode is a virtual surround effect. It isn't Dolby or DTS.
 It uses the KEMAR ear measurements by Bill Gardner and Keith Martin of the MIT Media Lab.
 
 ## Install
-Download `Headset-Deck-Installer.run`, then run it as yourself (not with sudo):
+1. Download `Headset-Deck-Installer.run` from the [latest release](https://github.com/captinboost/headset-deck/releases/latest).
+2. Save anything you're working on. On Arch and its relatives, the installer may update your whole system.
+3. Open a terminal and run it as yourself, not with sudo:
 
-    bash Headset-Deck-Installer.run
+       bash ~/Downloads/Headset-Deck-Installer.run
 
-It shows the packages it needs before installing them. Run a newer one over the top to update.
+4. It lists the packages it needs. Type your password if asked, and answer **Y** to go ahead.
+5. Open **Headset Deck** from your app menu, or run `~/.local/bin/headset-deck`.
+
+If a download fails, run it again. To update later, run a newer installer over the top.
+
 To build it from this code instead: `./build-installer.sh`. If you already have the packages, `./install.sh` sets up
 just the app, with no sudo. `./uninstall.sh` removes the app, its processing and its settings.
 
