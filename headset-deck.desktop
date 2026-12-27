@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Headset Deck
+Comment=EQ, 7.1 surround, mic and lights for your headset, by BoostNet Creations
+Exec=headset-deck
+Icon=headset-deck
+Categories=AudioVideo;Audio;Mixer;
+StartupWMClass=headset-deck
