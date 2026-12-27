@@ -8,17 +8,18 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QPixmap
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QPixmap
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox,
-                               QFrame, QInputDialog, QMessageBox, QGridLayout, QGroupBox,
+                               QDialog, QFrame, QInputDialog, QMessageBox, QPlainTextEdit, QGridLayout, QGroupBox,
                                QHBoxLayout, QLabel, QMainWindow, QMenu, QPushButton, QScrollArea, QSlider,
                                QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget)
 
-from . import __version__, demo, device, engine, lights, theme
+from . import __version__, demo, device, engine, lights, report, theme
 from .lightshow import LightShow
 from .meter import Meter
 
@@ -90,6 +91,7 @@ class Window(QMainWindow):
         self.turned_down = 0.0
         self.setWindowTitle(NAME)
         self.setWindowIcon(theme.icon())
+        self.device, self.colors = None, False
         self._build()
         self._build_tray()
         self.error_over = Later(12000, lambda: (self.message.clear(), self.message.hide()))
@@ -213,7 +215,6 @@ class Window(QMainWindow):
         self.tabs.addTab(self._build_mic(), "Mic")
         self.tabs.addTab(self._build_mic_eq(), "Mic EQ")
         self.light_tab = self.tabs.addTab(self._build_lights(), "Lights")
-        self.tabs.setTabVisible(self.light_tab, False)
         self.meter = Meter()
         self.meter.over.connect(self.too_loud)
         card = self._named(QFrame(), "card")
@@ -264,12 +265,17 @@ class Window(QMainWindow):
         self.undo = QPushButton("Restore a backup…")
         self.undo.clicked.connect(self.restore_backup)
         self.message = self._named(QLabel(wordWrap=True), "error")
+        self.report_button = QPushButton("Report a problem…")
+        self.report_button.clicked.connect(self.report_problem)
+        ticks = QVBoxLayout()  # one above the other, so it still fits a narrow window
+        ticks.setSpacing(4)
+        ticks.addWidget(self.login_box)
+        ticks.addWidget(self.tray_box)
         row = QHBoxLayout()
-        row.setSpacing(18)
-        row.addWidget(self.login_box)
-        row.addWidget(self.tray_box)
+        row.addLayout(ticks)
         row.addStretch(1)
         row.addWidget(self.undo)
+        row.addWidget(self.report_button)
         page.addLayout(row)
         self.message.hide()
         page.addWidget(self.message)
@@ -360,7 +366,15 @@ class Window(QMainWindow):
 
     def _build_lights(self):
         tab = QWidget()
-        v = QVBoxLayout(tab)
+        outer = QVBoxLayout(tab)
+        self.no_lights = self._named(QLabel("Looking for your headset…", wordWrap=True), "hint")
+        self.light_controls = QWidget()
+        outer.addWidget(self.no_lights)
+        outer.addWidget(self.light_controls)
+        outer.addStretch(1)
+        self.light_controls.hide()
+        v = QVBoxLayout(self.light_controls)
+        v.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
         self.light_modes, self.swatches = {}, {}
         for mode, text in LIGHT_MODES:
@@ -977,7 +991,10 @@ class Window(QMainWindow):
 
     def show_device(self, found):
         d, colors = found or (None, False)
-        self.tabs.setTabVisible(self.light_tab, colors)
+        self.device, self.colors = d, colors
+        self.light_controls.setVisible(colors)
+        self.no_lights.setVisible(not colors)
+        self.no_lights.setText(self.why_no_lights(d))
         answering = bool(d and d["battery"] is not None)
         if colors and not self.seen:
             self.show_lights.apply(self.settings["lights"])
@@ -1001,6 +1018,16 @@ class Window(QMainWindow):
         for w in (*self.lights, self.lights_name):
             w.setVisible("CAP_LIGHTS" in can and not colors)
         self.extras.setVisible("CAP_SIDETONE" in can or ("CAP_LIGHTS" in can and not colors))
+
+    @staticmethod
+    def why_no_lights(d):
+        if lights.present():
+            return ("Your headset has colour lights, but the app isn't allowed to control them, or it isn't answering. "
+                    "Check it's switched on. If it is, unplug its USB dongle, plug it back in and wait a few seconds.")
+        if d and "CAP_LIGHTS" in d["can"]:
+            return f"The {d['name']} can only turn its lights on and off here. Use the Lights buttons further up."
+        who = f"The {d['name']} doesn't have lights this app can control." if d else "No headset with colour lights found."
+        return f"{who} Many headsets don't have any. Colours are set up for the Logitech G933, G935, G633, G635 and G733."
 
     def show_light_choice(self):
         s = self.settings["lights"]
@@ -1071,7 +1098,38 @@ class Window(QMainWindow):
             self.login_box.setChecked(engine.starts_at_login())
             self.login_box.blockSignals(False)
 
+    def report_problem(self):
+        """Everything is shown first. The user sends it, from their own browser."""
+        box = QDialog(self, windowTitle="Report a problem")
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        v = QVBoxLayout(box)
+        v.addWidget(QLabel("What happened, and what did you expect?"))
+        story = QPlainTextEdit(tabChangesFocus=True)
+        v.addWidget(story, 2)
+        v.addWidget(QLabel("These details help to fix it. Change or delete anything you don't want to share:"))
+        mode = "7.1" if self.mode_buttons[engine.SURROUND].isChecked() else "Stereo"
+        info = QPlainTextEdit(report.details(self.device, mode, self.colors), tabChangesFocus=True)
+        v.addWidget(info, 3)
+        v.addWidget(self._named(QLabel("Nothing has been sent yet. GitHub opens in your browser with this filled in, and "
+                                       "you send it from there. You need a free GitHub account, and reports are public.",
+                                       wordWrap=True), "hint"))
+        row = QHBoxLayout()
+        row.addStretch(1)
+        copy, go = QPushButton("Copy"), QPushButton("Open on GitHub")
+        copy.clicked.connect(lambda: (QApplication.clipboard().setText(
+            report.body(story.toPlainText(), info.toPlainText())), copy.setText("Copied")))
+        go.clicked.connect(lambda: QDesktopServices.openUrl(
+            QUrl.fromEncoded(report.link(story.toPlainText(), info.toPlainText()).encode())))
+        row.addWidget(copy)
+        row.addWidget(go)
+        v.addLayout(row)
+        box.resize(min(640, self.screen().availableGeometry().width()), 560)
+        box.open()
+        story.setFocus()
+        self.report_box = box
+
     def show_error(self, e):
+        report.note(e)
         print(f"{NAME}: {e}", file=sys.stderr)
         self.message.setText(f"Something went wrong: {e}")
         self.message.show()
@@ -1139,6 +1197,10 @@ def main():
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
     server.listen(channel)
 
+    def crashed(kind, error, trace):
+        report.note("".join(traceback.format_exception(kind, error, trace))[-600:])
+        sys.__excepthook__(kind, error, trace)
+    sys.excepthook = crashed
     window = Window()
 
     def called():

@@ -36,6 +36,21 @@ def shade(color, amount):
     return [round(c * amount) for c in color]
 
 
+def _nodes():
+    """The hidraw devices of headsets with colour lights."""
+    for h in sorted(Path("/sys/class/hidraw").glob("*")):
+        try:
+            ids = (h / "device/uevent").read_text().upper()
+        except OSError:
+            continue
+        if any(f"0000046D:0000{p}" in ids for p in PRODUCTS):
+            yield h
+
+
+def present():
+    return any(True for _ in _nodes())
+
+
 class Lamp:
     def __init__(self):
         self.fd, self.feature, self.zones = None, 0, []
@@ -44,11 +59,8 @@ class Lamp:
         """True when a headset with colour lights is there."""
         if self.fd is not None:
             return True
-        for h in sorted(Path("/sys/class/hidraw").glob("*")):
+        for h in _nodes():
             try:
-                ids = (h / "device/uevent").read_text().upper()
-                if not any(f"0000046D:0000{p}" in ids for p in PRODUCTS):
-                    continue
                 self.fd = os.open(f"/dev/{h.name}", os.O_RDWR)
                 self.feature = self._ask(0, 0x00, 0x80, 0x70)[0]
                 if self.feature:

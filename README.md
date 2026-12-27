@@ -4,8 +4,13 @@
 ![Headset Deck's equaliser](screenshots/equaliser.png)
 
 Tone controls, a 16-band equaliser, virtual 7.1 and device controls for headsets on Linux.
-An early version. It's used daily on one PC (CachyOS, KDE Plasma) with a Logitech G933. If you try it with another
-headset, please open an issue to say what works and what doesn't.
+An early version. If you try it with a headset that isn't listed here, please open an issue to say what works and what
+doesn't.
+
+| Headset | Tried on | Result |
+|---|---|---|
+| Logitech G933 | CachyOS, KDE Plasma | Everything works, lights included |
+| Logitech G Pro X 2 | Arch, keyboard-driven desktop | Everything works (it has no RGB lights) |
 
 - **Any headset:** bass, voices and treble, 16-band EQ, virtual 7.1, volume,
   and a live graph with a clipping warning.
@@ -21,7 +26,8 @@ It uses the KEMAR ear measurements by Bill Gardner and Keith Martin of the MIT M
 
 ## Install
 1. Download `Headset-Deck-Installer.run` from the [latest release](https://github.com/captinboost/headset-deck/releases/latest).
-2. Save anything you're working on. On Arch and its relatives, the installer may update your whole system.
+2. Save anything you're working on. **On Arch and its relatives, the installer updates your whole system** if it needs to
+   add packages, so expect a lot of downloads. Most of them are your normal system updates, not Headset Deck.
 3. Open a terminal and run it as yourself, not with sudo:
 
        bash ~/Downloads/Headset-Deck-Installer.run
@@ -42,7 +48,7 @@ just the app, with no sudo. `./uninstall.sh` removes the app, its processing and
 | Debian | 13 | Install HeadsetControl yourself |
 | openSUSE | Tumbleweed | Install HeadsetControl yourself |
 
-Apart from CachyOS, these were clean test systems with a pretend headset: installing, the window on Wayland, the
+Besides the two PCs above, these were clean test systems with a pretend headset, running 0.8.2: installing, the window on Wayland, the
 equaliser, 7.1, updating and removing all worked. Ubuntu 24.04, Linux Mint 22 and Debian 12 are too old, as they don't
 have PySide6. Read-only systems such as Bazzite and Silverblue aren't supported yet.
 
@@ -54,9 +60,9 @@ These desktops often ignore the "Start in the tray when I log in" tick box, and 
 To start the app with the desktop, add `~/.local/bin/headset-deck --hidden` to its config. If there's no tray, the
 window opens after about 30 seconds instead.
 
-## To do
-- [ ] A "Report a problem" button in the app that opens a GitHub issue with the useful details filled in, for you to
-      check before sending
+## Something not working?
+Click **Report a problem** in the app. It opens a GitHub issue in your browser with the useful details filled in. You can
+see and change everything first, and nothing is sent until you submit it there. It needs a free GitHub account.
 
 ## Tests
     python3 -m unittest discover tests

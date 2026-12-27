@@ -97,7 +97,17 @@ echo "1/3  Checking what's missing..."
 need=$(missing)
 if [ -n "$need" ]; then
   echo "     Needs:" $need
-  [ $family = arch ] && echo "     Arch installs new packages safely only with a full update, so this updates the whole system too."
+  if [ $family = arch ]; then
+    bold=; plain=
+    [ -t 1 ] && bold=$'\e[1;33m' plain=$'\e[0m'
+    echo
+    echo "$bold  ==================================================================="
+    echo "   THIS UPDATES YOUR WHOLE SYSTEM, SO EXPECT A LOT OF DOWNLOADS."
+    echo "   Most of them are your normal system updates, not Headset Deck."
+    echo "   Arch only adds new packages safely together with a full update."
+    echo "  ===================================================================$plain"
+    echo
+  fi
   echo "     Have a look at the list, then answer Y to go ahead."
   echo
   # shellcheck disable=SC2086
@@ -120,7 +130,7 @@ fi
 echo "2/3  Installing Headset Deck..."
 work=$(mktemp -d) || stop "Couldn't make a temporary folder."
 trap 'rm -rf "$work"' EXIT
-sed '1,/^__FILES__$/d' "$self" | base64 -d | tar -xz -C "$work" || stop "This installer file is damaged. Copy it across again."
+sed '1,/^__FILES__$/d' "$self" | base64 -d | tar -xz -C "$work" || stop "This installer file is damaged. Download it again."
 pkill -u "$(id -u)" -f '/share/headset-deck/headset-deck' && sleep 1
 bash "$work/headset-deck/install.sh" || stop "The app didn't install."
 
